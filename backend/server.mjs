@@ -1,3 +1,4 @@
+import {reportStore,sections as reportSections} from './reports.mjs';
 import {campaignId,campaignName,campaignAccounts,sourceDirectory,normalizeTargets,registerTargets,setCampaignAccounts,seededAccounts,supportedCollections} from './campaigns.mjs';
 import {signalStore} from './signals.mjs';
 import {activityStore} from './activity.mjs';
@@ -64,7 +65,11 @@ async function previewCsv(d,res,snapshot=null){if(typeof d.csv!=='string'||!d.ca
  if(snapshot?.range.start){
    parsed.records=parsed.records.filter(r=>r.type==='profile'||withinWindow(r.published_at,snapshot.range));
  }
- if((owner||snapshot) && parsed.records.some(r=>r.platform!==(owner||snapshot).platform))throw Error('The collected data belongs to a different platform.');if(previews.size>=20)previews.delete(previews.keys().next().value);previews.set(id,{...parsed,canConfirmEmpty:Boolean(snapshot&&(beforeWindow||!parsed.rows)),snapshot,owner,campaign:name,campaignId:scopedId,filename:String(d.filename||'import.csv').slice(0,255),expires:Date.now()+15*60*1000});return json(res,200,{id,...(snapshot?{snapshot_id:snapshot.id,period:snapshot.range.period,outside_window:beforeWindow-parsed.records.length,can_confirm:Boolean(beforeWindow||!parsed.rows)}:{}),rows:parsed.rows,accepted:parsed.records.length,duplicates:parsed.duplicates,platforms:parsed.platforms,types:parsed.types,errors:parsed.errors,date_range:parsed.records.map(r=>r.published_at).filter(Boolean).sort().filter((x,i,a)=>i===0||i===a.length-1)});}
+ if((owner||snapshot) && parsed.records.some(r=>r.platform!==(owner||snapshot).platform))throw Error('The collected data belongs to a different platform.');for(const [key,p] of previews)if(p.expires<=Date.now())previews.delete(key);
+ const mine=[...previews].filter(([,p])=>p.actor===res.locals.account.id);
+ if(mine.length>=20)previews.delete(mine[0][0]);
+ if(previews.size>=100)throw Error('Preview capacity reached. Save or discard pending previews and try again.');
+ previews.set(id,{...parsed,actor:res.locals.account.id,canConfirmEmpty:Boolean(snapshot&&(beforeWindow||!parsed.rows)),snapshot,owner,campaign:name,campaignId:scopedId,filename:String(d.filename||'import.csv').slice(0,255),expires:Date.now()+15*60*1000});return json(res,200,{id,...(snapshot?{snapshot_id:snapshot.id,period:snapshot.range.period,outside_window:beforeWindow-parsed.records.length,can_confirm:Boolean(beforeWindow||!parsed.rows)}:{}),rows:parsed.rows,accepted:parsed.records.length,duplicates:parsed.duplicates,platforms:parsed.platforms,types:parsed.types,errors:parsed.errors,date_range:parsed.records.map(r=>r.published_at).filter(Boolean).sort().filter((x,i,a)=>i===0||i===a.length-1)});}
 const snapshots = JSON.parse(await readFile(new URL('./snapshots.json',import.meta.url),'utf8'));
 async function downloadCsv(id) {
   const key = process.env.BRIGHT_DATA_API_KEY?.trim();
@@ -129,6 +134,7 @@ async function editableCampaign(id){
 const store=await refreshStore(db,enqueue,downloadCsv,directory);
 const accounts=await accountStore(db), keywords=await keywordStore(db);
 const signals=await signalStore(db),activity=await activityStore(db,enqueue);
+const reports=await reportStore(db,keywords,signals,filterDate);
 const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
  const u=new URL(req.url,'http://localhost'),pathName=u.pathname,method=req.method;
  if(pathName.startsWith('/api/')){
@@ -148,6 +154,35 @@ const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
    };
    requireRole(account);
    res.locals.account=account;
+   if(pathName==='/api/reports'||pathName.startsWith('/api/reports/')){
+     if(!['Administrator','Analyst'].includes(account?.role))return json(res,403,{error:'Sign in to access team reports.'});
+     if(pathName==='/api/reports'&&method==='GET')return json(res,200,{sections:reportSections,history:await reports.list()});
+     if(pathName==='/api/reports'&&method==='POST'){
+       const input=await body(req,8192);
+       return json(res,201,await enqueue(()=>reports.generate(input)));
+     }
+     if(method==='GET'){
+       const report=await reports.get(pathName.split('/')[3]);
+       return report?json(res,200,report):json(res,404,{error:'Report not found.'});
+     }
+     return json(res,405,{error:'Unsupported report action.'});
+   }
+   if(pathName.startsWith('/api/imports/staged/')&&method==='DELETE'){
+     const id=pathName.split('/')[4],p=previews.get(id);
+     if(!p||p.snapshot||p.actor!==account.id)return json(res,404,{error:'Preview no longer available.'});
+     previews.delete(id);
+     return json(res,200,{ok:true});
+   }
+   if(pathName==='/api/imports/staged'&&method==='GET'){
+     if(!['Administrator','Analyst'].includes(account?.role))return json(res,403,{error:'Sign in to review staged CSVs.'});
+     const files=[];
+     for(const [id,p] of previews){
+       if(p.expires<=Date.now()){previews.delete(id);continue;}
+       if(p.snapshot||p.actor!==account.id)continue;
+       files.push({id,campaign:p.campaign,file:p.filename,platforms:p.platforms,types:p.types,rows:p.rows,accepted:p.records.length,duplicates:p.duplicates,errors:p.errors,expires:p.expires});
+     }
+     return json(res,200,files);
+   }
    if(pathName==='/api/activity'&&method==='GET'){
      if(!['Administrator','Analyst'].includes(account?.role))return json(res,403,{error:'Sign in to view processing activity.'});
      return json(res,200,await activity.list(account));
@@ -315,13 +350,13 @@ const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
    return json(res,200,rows.map(row=>({id:row.id,name:row.name,accounts:directory.campaigns.get(row.id)?.targets||seededAccounts(directory,row.id),accounts_edited:Boolean(directory.campaigns.get(row.id)?.edited),facebook_identity:row.payload?JSON.parse(row.payload):null})));
  }
  if(u.pathname==='/api/imports/preview'&&req.method==='POST')return await previewCsv(await body(req),res);
- if(/^\/api\/imports\/[^/]+\/commit$/.test(u.pathname)&&req.method==='POST'){const id=u.pathname.split('/')[3],p=previews.get(id);if(!p||p.expires<Date.now())throw Error('Import preview expired; select the CSV again');if(!p.records.length&&!p.canConfirmEmpty)throw Error('No valid records to import; inspect source errors');if(p.snapshot){
+ if(/^\/api\/imports\/[^/]+\/commit$/.test(u.pathname)&&req.method==='POST'){const id=u.pathname.split('/')[3],p=previews.get(id);if(!p||p.actor!==res.locals.account.id||p.expires<Date.now())throw Error('Import preview expired; select the CSV again');if(!p.records.length&&!p.canConfirmEmpty)throw Error('No valid records to import; inspect source errors');if(p.snapshot){
    const {source,id:snapshotId,platform,csv}=p.snapshot;
    res.locals.finishActivity=await activity.start(res.locals.account,'Confirm collected data',p.campaign+' > '+platform+' > '+directory.owners.get(source).type);
    const saved=await store.saveSnapshot(source,snapshotId,csv,p,id);
    return json(res,200,{...saved,platform});
  }const campaign=p.campaignId;const work=async()=>{if(!previews.has(id))throw Error('Review the data again before saving.');await db.begin();try{await db.upsertCampaign(campaign,p.campaign);await store.applyImport(campaign,p);const log={id,campaign,filename:p.filename,rows:p.rows,accepted:p.records.length,duplicates:p.duplicates,errors:p.errors,platforms:p.platforms,types:p.types};await db.exec('INSERT INTO imports(id,campaign_id,created_at,payload) VALUES(?,?,?,?)',[id,campaign,new Date().toISOString(),JSON.stringify(log)]);await db.commit();previews.delete(id);return log;}catch(e){await db.rollback();throw e;}};const run=queue.then(work);queue=run.catch(()=>{});return json(res,200,await run);}
- if(u.pathname==='/api/imports/commit-batch'&&req.method==='POST'){const d=await body(req);if(!Array.isArray(d.ids)||!d.ids.length||d.ids.length>20)throw Error('Select between 1 and 20 CSV files');const batch=d.ids.map(id=>previews.get(id));if(batch.some(p=>!p||p.expires<Date.now()))throw Error('One or more CSV previews expired; select the files again');const campaignName=batch[0].campaign;if(batch.some(p=>p.snapshot))throw Error('Use Confirm to save this collection.');if(batch.some(p=>p.campaign.toLowerCase()!==campaignName.toLowerCase()))throw Error('All CSV files in a batch must use the same campaign name');if(batch.every(p=>!p.records.length))throw Error('No valid records to import; inspect source errors');const campaign=batch[0].campaignId;const work=async()=>{if(!d.ids.every(id=>previews.has(id)))throw Error('Review the files again before saving.');await db.begin();try{await db.upsertCampaign(campaign,campaignName);for(const p of batch){await store.applyImport(campaign,p);const log={id:randomUUID(),campaign,filename:p.filename,rows:p.rows,accepted:p.records.length,duplicates:p.duplicates,errors:p.errors,platforms:p.platforms,types:p.types,batch_size:batch.length};await db.exec('INSERT INTO imports(id,campaign_id,created_at,payload) VALUES(?,?,?,?)',[log.id,campaign,new Date().toISOString(),JSON.stringify(log)]);}await db.commit();for(const id of d.ids)previews.delete(id);return{campaign,files:batch.length,accepted:batch.reduce((n,p)=>n+p.records.length,0),platforms:[...new Set(batch.flatMap(p=>p.platforms))]};}catch(e){await db.rollback();throw e;}};const run=queue.then(work);queue=run.catch(()=>{});return json(res,200,await run);}
+ if(u.pathname==='/api/imports/commit-batch'&&req.method==='POST'){const d=await body(req);if(!Array.isArray(d.ids)||!d.ids.length||d.ids.length>20)throw Error('Select between 1 and 20 CSV files');const batch=d.ids.map(id=>previews.get(id));if(new Set(d.ids).size!==d.ids.length||batch.some(p=>!p||p.actor!==res.locals.account.id||p.expires<Date.now()))throw Error('One or more CSV previews expired; select the files again');const campaignName=batch[0].campaign;if(batch.some(p=>p.snapshot))throw Error('Use Confirm to save this collection.');if(batch.some(p=>p.campaign.toLowerCase()!==campaignName.toLowerCase()))throw Error('All CSV files in a batch must use the same campaign name');if(batch.every(p=>!p.records.length))throw Error('No valid records to import; inspect source errors');const campaign=batch[0].campaignId;const work=async()=>{if(!d.ids.every(id=>previews.has(id)))throw Error('Review the files again before saving.');await db.begin();try{await db.upsertCampaign(campaign,campaignName);for(const p of batch){await store.applyImport(campaign,p);const log={id:randomUUID(),campaign,filename:p.filename,rows:p.rows,accepted:p.records.length,duplicates:p.duplicates,errors:p.errors,platforms:p.platforms,types:p.types,batch_size:batch.length};await db.exec('INSERT INTO imports(id,campaign_id,created_at,payload) VALUES(?,?,?,?)',[log.id,campaign,new Date().toISOString(),JSON.stringify(log)]);}await db.commit();for(const id of d.ids)previews.delete(id);return{campaign,files:batch.length,accepted:batch.reduce((n,p)=>n+p.records.length,0),platforms:[...new Set(batch.flatMap(p=>p.platforms))]};}catch(e){await db.rollback();throw e;}};const run=queue.then(work);queue=run.catch(()=>{});return json(res,200,await run);}
  if(u.pathname==='/api/imports')return json(res,200,(await db.all('SELECT created_at,payload FROM imports ORDER BY created_at DESC')).map(r=>({...JSON.parse(r.payload),created_at:r.created_at})));
  if(u.pathname==='/api/data'){const campaign=u.searchParams.get('campaign'),platform=u.searchParams.get('platform'),window=u.searchParams.get('window')||'all',asOf=u.searchParams.get('as_of')||new Date().toISOString();if(!['1','7','30','all'].includes(window)||!Number.isFinite(Date.parse(asOf)))throw Error('Invalid timeframe or as_of date');let records=(await db.all('SELECT campaign_id,payload FROM records')).filter(r=>!campaign||r.campaign_id===campaign).map(r=>({...JSON.parse(r.payload),campaign_id:r.campaign_id})).filter(r=>!platform||r.platform===platform);const grouped=u.searchParams.get('accounts')==='1'?campaignAccounts(records):undefined;const unknownDates=records.filter(r=>r.type!=='profile'&&!r.published_at).length;records=records.filter(r=>filterDate(r,window,asOf));const includeTrends=u.searchParams.get('trends')==='1';const analysis=(includeTrends||u.searchParams.get('keywords')==='1')?await keywords.analyze(records,campaign):undefined;const trends=includeTrends?trendSummary(records,analysis):undefined;const flags=u.searchParams.get('signals')==='1'?await signals.list(records):undefined;
  const integration=u.searchParams.get('integration')==='1'?{supported:supportedCollections,configured:campaign?directory.choices(campaign):Object.fromEntries([...new Set([...directory.owners.values()].map(c=>c.platform))].map(p=>[p,[...new Set([...directory.owners.values()].filter(c=>c.platform===p).map(c=>c.type))]])),credential_present:Boolean(process.env.BRIGHT_DATA_API_KEY?.trim())}:undefined;
