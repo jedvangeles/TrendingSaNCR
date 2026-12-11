@@ -67,7 +67,11 @@ async function previewCsv(d,res,snapshot=null){if(typeof d.csv!=='string'||!d.ca
  }
  if((owner||snapshot) && parsed.records.some(r=>r.platform!==(owner||snapshot).platform))throw Error('The collected data belongs to a different platform.');for(const [key,p] of previews)if(p.expires<=Date.now())previews.delete(key);
  const mine=[...previews].filter(([,p])=>p.actor===res.locals.account.id);
- if(mine.length>=20)previews.delete(mine[0][0]);
+ if(mine.length>=20){
+   const priorSnapshot=mine.find(([,preview])=>preview.snapshot);
+   if(priorSnapshot)previews.delete(priorSnapshot[0]);
+   else throw Error('You have 20 pending CSV previews. Save or discard files in CSV Staging Review before continuing.');
+ }
  if(previews.size>=100)throw Error('Preview capacity reached. Save or discard pending previews and try again.');
  previews.set(id,{...parsed,actor:res.locals.account.id,canConfirmEmpty:Boolean(snapshot&&(beforeWindow||!parsed.rows)),snapshot,owner,campaign:name,campaignId:scopedId,filename:String(d.filename||'import.csv').slice(0,255),expires:Date.now()+15*60*1000});return json(res,200,{id,...(snapshot?{snapshot_id:snapshot.id,period:snapshot.range.period,outside_window:beforeWindow-parsed.records.length,can_confirm:Boolean(beforeWindow||!parsed.rows)}:{}),rows:parsed.rows,accepted:parsed.records.length,duplicates:parsed.duplicates,platforms:parsed.platforms,types:parsed.types,errors:parsed.errors,date_range:parsed.records.map(r=>r.published_at).filter(Boolean).sort().filter((x,i,a)=>i===0||i===a.length-1)});}
 const snapshots = JSON.parse(await readFile(new URL('./snapshots.json',import.meta.url),'utf8'));
@@ -133,6 +137,7 @@ async function editableCampaign(id){
 }
 const store=await refreshStore(db,enqueue,downloadCsv,directory);
 const accounts=await accountStore(db), keywords=await keywordStore(db);
+await store.repairImports();
 const signals=await signalStore(db),activity=await activityStore(db,enqueue);
 const reports=await reportStore(db,keywords,signals,filterDate);
 const operatorEmails=new Set((process.env.DASHBOARD_OPERATOR_EMAILS||'').split(',').map(email=>email.trim().toLowerCase()).filter(Boolean));
