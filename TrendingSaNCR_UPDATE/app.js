@@ -98,7 +98,7 @@ function campaignIdentity(campaigns){
 }
 function renderCampaigns(){switch(tabName()){
 case 'Posts & videos':return grid(chart('Campaign Performance Timeline','campaign.content_series'),panel('Content Counters',state.platform==='All platforms'?'Combined available totals > platform coverage retained':'Available public fields for '+state.platform,metricRows(engagementFields(),'compact-values')))+placeholderTable('Posts, Videos & Reels','Newest publication first > Manila time',['Platform','Title / caption','Published at','Content type','Likes / reactions','Comments','Shares','Views / plays','Source URL'],'campaign.content');
-default:return grid(panel('Campaign Identity','Facebook page details','<div id="campaign-identity">'+campaignIdentity([])+'</div>'),panel('Profile Statistics','Totals from available account profiles for the selected campaign and platforms.',metricRows(profileFields(),'profile-values')))+panel('Campaign Accounts','Social accounts linked to each campaign',table(['Campaign name','Platforms','Profile URL','Collection status',...(isAdmin()?['Edit']:[])],'campaign.accounts',[], 'Campaign Accounts'),canManage()?button('Add campaign','addCampaign')+' '+button('Delete campaigns','deleteCampaigns'):'');}}
+default:return grid(panel('Campaign Identity','Facebook page details','<div id="campaign-identity">'+campaignIdentity([])+'</div>'),panel('Profile Statistics','Totals from available account profiles for the selected campaign and platforms.',metricRows(profileFields(),'profile-values')))+panel('Campaign Accounts','Social accounts linked to each campaign',table(['Campaign name','Platforms','Profile URL','Collection status',...(isAdmin()?['Edit']:[])],'campaign.accounts',[], 'Campaign Accounts'),canManage()?button('Add campaign','addCampaign')+ (session.canOperate?' '+button('Delete campaigns','deleteCampaigns'):''):'');}}
 function renderAudience(){return kpis([['Known interactions','known_interactions','Available likes / reactions + comments + shares + saves','activity'],['Collected comments','collected_comment_count','Dated comment records','users'],['Commenter identities','commenter_identity_count','Distinct within each campaign and platform','users']])+grid(audienceActivityPanel(),panel('Interaction Composition','Platform counters',metricRows(engagementFields().map(([name,key,description])=>[name,key,['quotes','bookmarks'].includes(key)?description:undefined]),'compact-values')))+grid(panel('Observed Comment Behavior','Based on collected public comments',metricRows([['Returning commenter identities','audience.returning_commenters'],['Comments per content item','audience.comments_per_content'],['Comment activity dates','audience.comment_dates']],'compact-values')+note('Identities are scoped to a platform. Cross-platform totals do not represent unique people.')),panel('Data Coverage','Public observations available to this analysis',metricRows([['Content with interaction counters','audience.counter_coverage'],['Content with views / plays','audience.view_coverage'],['Comments linked to a collected post','audience.parent_match_count']],'compact-values')+note('Reach, impressions, audience demographics and follower growth require additional supported inputs.')))+placeholderTable('Latest Posts & Uploads','Newest publication first > Manila time',['Campaign','Platform','Title / caption','Counters collected at','Post published at','Known interactions','Views / plays','Source URL'],'audience.interactions')
  +placeholderTable('Latest Comments & Interactions','Newest comment first > Manila time',['Campaign','Platform','Comment text','Author / handle','Comment date','Comment likes','Parent content URL','Review status'],'audience.comments');}
 function renderMonitoring(){
@@ -151,7 +151,32 @@ function renderCredibility(){
      ['Manual review','Open the source to check the context. Launches, giveaways and common greetings can trigger these rules. Only dated comments with a parent post and an account are eligible.']
    ])))+placeholderTable('Manual Review Queue','Newest evidence first > results reflect the selected campaign, platform and window',['Campaign','Platform','Rule','Evidence','Latest comment','Review status','Source','Review'],'risk.review_queue');
 }
-function renderReports(){return grid(panel('Report Builder','Uses the active campaign, platform and timeframe',`<form id="report-form" class="form-stack">${field('title','Report title','','text',true,'Enter report title')}${['Campaign performance','Audience & Engagements','Trend Radar & Trend Power','Rule-based sentiment','Keywords matching','Trend Guard review','Data coverage & limitations'].map(t=>`<label class="checkline"><input type="checkbox" checked name="sections" value="${escapeHTML(t)}">${escapeHTML(t)}</label>`).join('')}<button class="btn primary" disabled title="Processed records are required">Generate report</button></form>`),panel('Report Preview',labelPeriod()+' > '+state.platform,empty('No report data available','reports.preview','Import and process campaign records before generating a report. Missing source metrics will remain blank.')))+placeholderTable('Report History','Generated reports and export status',['Report title','Campaign','Platforms','Window','Generated at','Export status'],'reports.history');}
+let shownReport=null;
+function reportPreview(report){
+ return panel(report.title,report.campaign+' • '+report.platform+' • '+(report.window==='all'?'All Time':report.window+' day(s)')+' • '+displayTimestamp(report.created_at),
+   report.sections.map(section=>panel(section.name,'',table(['Measure','Result'],'report.values',section.rows.map(row=>row.map(v=>escapeHTML(String(v))))))).join(''),
+   button('Download text report','downloadReport','tiny'));
+}
+function renderReports(){
+ if(!canManage())return note('Sign in as an analyst or administrator to generate and open team reports.');
+ return grid(panel('Report Builder','Uses the selected campaign, platform and reporting window',
+   '<form id="report-form" class="form-stack">'+field('title','Report title','','text',true,'Enter report title')+'<div id="report-sections"></div><button type="submit" class="btn primary" disabled>Generate report</button><span role="status"></span></form>'),
+   '<div id="report-preview">'+(shownReport?reportPreview(shownReport):note('Generate a report or open one from history.'))+'</div>')+
+   panel('Report History','Saved team reports, newest first',table(['Title','Generated at (Manila)','Action'],'reports.history'));
+}
+async function openSavedReport(id){
+ const report=await api('/api/reports/'+encodeURIComponent(id));
+ const target=document.getElementById('report-preview');
+ if(target&&canManage()){shownReport=report;target.innerHTML=reportPreview(report);}
+}
+function downloadReport(){
+ if(!shownReport||!canManage())return;
+ const r=shownReport;
+ const lines=[r.title,r.campaign+' | '+r.platform+' | '+(r.window==='all'?'All Time':r.window+' day(s)'), 'Generated: '+displayTimestamp(r.created_at)+' (Manila)'];
+ for(const section of r.sections)lines.push('',section.name,...section.rows.map(([label,value])=>label+': '+value));
+ const url=URL.createObjectURL(new Blob([lines.join('\r\n')],{type:'text/plain;charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='TrendingSaNCR-'+r.id+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 function renderUsers(){
  const matrix=panel('Role Access Matrix','Access by account role',table(['Function','Administrator','Analyst','Guest'],'users.permissions',[
   ['Dashboard Analytics','View','View','View'],['Imports & Requests','Manage','Manage','View history'],
@@ -162,7 +187,7 @@ function renderUsers(){
  return matrix+panel('Team Accounts','Management Accounts roles & status',table(['Name','Email','Role','Status','Actions'],'users.accounts',rows),button('Add account','addUser','primary'));
 }
 function renderSettings(){switch(tabName()){
-case 'Import history':return placeholderTable('Shared Import History','Saved CSV batches are shared across analytics modules',['Batch','Campaign','Platform','Record type','Window','Filename','Status'],'imports.history')+panel('CSV Staging Review','Validated import batches',table(['Filename','Platform','Record type','Rows','Status'],'imports.staged',state.staged.map(s=>[escapeHTML(s.filename),escapeHTML(s.platform),escapeHTML(s.type),String(s.rows),badge('Awaiting backend validation')])));
+case 'Import history':return placeholderTable('Shared Import History','Saved CSV batches are shared across analytics modules',['Batch','Campaign','Platform','Record type','Window','Filename','Status'],'imports.history')+panel('CSV Staging Review','Your pending CSV files',canManage()?table(['Filename','Campaign','Platform / type','Valid / total','Review'],'imports.staged')+note('Your pending previews expire after 15 minutes or a server restart. Confirm a batch together in the upload dialog or review individual files here.') :note('Sign in to review pending CSV files.'));
 case 'Processing activity':return panel('Processing Activity',isAdmin()?'Team requests across all campaigns and dates > newest first':'Your requests across all campaigns and dates > newest first',canManage()?table(['Time in Manila','Requested by','Role','Action','Keyword or collection','Outcome'],'jobs.history',[],'Processing requests'):note('Sign in as an analyst or administrator to see request history.'),canManage()?button('Refresh','refreshActivity','tiny'):'');
 case 'Rules & portability':return grid(panel('Processing Rules','Shared analytical definitions',note('Deduplicate content and comments by platform and source ID. Preserve long IDs as strings, distinguish missing values from measured zero and retain source field names, dates and collection timestamps.')+note('Post metrics use publication dates; comment analysis uses comment dates. Profile statistics reflect the latest collection. All Time means all dated records in the imported dataset.')),panel('Portable Data & Hosting','On-demand operation',note('CSV remains available alongside user-requested Bright Data collection. No scheduled collection is required. The planned Node.js / Express API and MySQL database will serve this frontend.')+note('Use server environment variables for credentials, export MySQL backups and keep source CSVs for transfer between computers and hosting.')));
 default:return grid(panel('Bright Data Integration','Collection is initiated with Request Latest Data',metricRows([['Backend connection','integration.backend_status'],['API credential status','integration.credential_status'],['Last snapshot import','integration.last_success_at']])+note('Request Latest Data uses the saved connection for the selected platform and content type.')),panel('CSV Import','Always available as an alternative data source',note('Import Bright Data CSV exports. URLs identify the platform; headers identify profiles, posts or comments. Review validation before saving. Reporting windows filter stored record dates.')+(canManage()?button('Import CSV','importCsv','primary'):'')))+panel('Platform Connectors','Imported records in this selection and available Bright Data collections',table(['Platform','Profiles','Posts / videos / reels','Comments','Configured collections','Import status'],'integration.platforms'));}}
@@ -237,6 +262,7 @@ async function showRequest() {
     'saved-snapshot-form','Review collected data',true);
   const form=document.getElementById('saved-snapshot-form');
   const {campaign,platform,type,pullWindow,check,latest,attach,clearRun,snapshotId,clearData,clearNo,clearYes}=form.elements;
+  latest.hidden=clearData.hidden=!session.canOperate;
   const prompt=form.querySelector('[data-clear-prompt]');
   const recovery=form.querySelector('[data-recovery]');
   const submit=form.querySelector('button[type="submit"]');
@@ -316,6 +342,7 @@ async function showRequest() {
         let result=await api('/api/brightdata/'+route+'?'+query,{method:'POST',body:decision?JSON.stringify(decision):undefined});
         if(!form.isConnected)return;
         if(result.status==='unconfirmed'){
+          if(!session.canOperate){output.textContent='An administrator or designated analyst can recover this submission.';return;}
           recovery.hidden=false;
           const matches=result.matches || [];
           snapshotId.replaceChildren(new Option('Select a matching run',''),...matches.map(row=>new Option(
@@ -395,8 +422,19 @@ async function showRequest() {
 }
 function parseCSV(text){const rows=[];let row=[],cell='',quoted=false;for(let i=0;i<text.length;i++){let c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){cell+='"';i++;}else if(c==='"')quoted=false;else cell+=c;}else if(c==='"'){if(cell)throw Error('Invalid quoting in CSV.');quoted=true;}else if(c===','){row.push(cell);cell='';}else if(c==='\n'){row.push(cell.replace(/\r$/,''));if(row.some(Boolean))rows.push(row);row=[];cell='';}else cell+=c;}if(quoted)throw Error('CSV has an unclosed quoted value.');if(cell||row.length){row.push(cell.replace(/\r$/,''));rows.push(row);}const headers=(rows.shift()||[]).map(h=>h.replace(/^\uFEFF/,'').trim());if(!headers.length||headers.some(h=>!h)||new Set(headers).size!==headers.length)throw Error('CSV needs unique, non-empty column headers.');if(!rows.length)throw Error('CSV contains no data rows.');if(rows.some(r=>r.length!==headers.length))throw Error('CSV column counts do not match the header.');return {headers,rows};}
 const FIELD_MAP={url:'source_url',input_url:'input_url',user_name:'profile.display_name',name:'profile.display_name',nickname:'profile.display_name',account:'profile.username',username:'profile.username',followers:'profile.followers',followers_count:'profile.followers',subscribers:'profile.followers',biography:'profile.description',description:'description',Description:'profile.description',about:'profile.description',post_id:'source_content_id',id:'source_record_id',video_id:'source_content_id',comment_id:'source_comment_id',post_url:'parent_content_url',video_url:'parent_content_url',content:'content_text',comment:'comment_text',comment_text:'comment_text',text:'record_text',caption:'content_text',title:'content_title',date_posted:'published_at',create_time:'published_at',timestamp:'collected_at',likes:'like_count',num_likes:'like_count',like_count:'like_count',comments:'reported_comment_count',num_comments:'reported_comment_count',comment_count:'reported_comment_count',share_count:'share_count',num_shares:'share_count',num_share_count:'share_count',views:'view_count',video_view_count:'view_count',video_play_count:'play_count',play_count:'play_count',collect_count:'save_count',hashtags:'hashtags',error:'import_error',error_code:'import_error_code'};
-function onAction(a,p){switch(a){case 'refreshActivity':render();break;case 'goto':go(p);break;case 'overviewLink':case 'tabLink':{const [r,t]=p.split('|');if(t)state.tabs[r]=t;go(r,a==='overviewLink');break;}case 'tab':state.tabs[state.route]=p;render();break;case 'toggleDrawer':state.drawer=!state.drawer;render();break;case 'closeDrawer':state.drawer=false;render();break;case 'closeModal':closeModal();break;case 'importCsv':showImport();break;case 'requestData':showRequest();break;case 'addCampaign':modal('Add campaign',campaignFields(),'add-campaign-form','Confirm');break;case 'editCampaign':editCampaign(p).catch(e=>toast(e.message));break;case 'deleteCampaigns':showDeleteCampaigns();break;default:accountOrLibraryAction(a,p).catch(e=>toast(e.message));}}
+function onAction(a,p){switch(a){
+case 'openReport':openSavedReport(p).catch(error=>toast(error.message));return;
+case 'downloadReport':downloadReport();return;
+case 'discardStaged':api('/api/imports/staged/'+encodeURIComponent(p),{method:'DELETE'}).then(()=>{render();toast('Preview discarded.');}).catch(error=>toast(error.message));return;
+case 'reviewStaged':{
+ const file=state.staged.find(item=>item.id===p);
+ if(!file)return;
+ modal('Review staged CSV',note(file.file+' • '+file.campaign)+note(file.accepted+' valid, '+file.duplicates+' duplicates, '+file.errors.length+' rejected.')+table(['Row','Reason'],'staged.errors',file.errors.slice(0,100).map(e=>[escapeHTML(String(e.row)),escapeHTML(e.message)]))+hidden('previewIds',JSON.stringify([file.id])),'commit-import','Save file',!file.accepted);
+ return;
+}
+case 'refreshActivity':render();break;case 'goto':go(p);break;case 'overviewLink':case 'tabLink':{const [r,t]=p.split('|');if(t)state.tabs[r]=t;go(r,a==='overviewLink');break;}case 'tab':state.tabs[state.route]=p;render();break;case 'toggleDrawer':state.drawer=!state.drawer;render();break;case 'closeDrawer':state.drawer=false;render();break;case 'closeModal':closeModal();if(state.route==='settings'&&tabName()==='Import history')render();break;case 'importCsv':showImport();break;case 'requestData':showRequest();break;case 'addCampaign':modal('Add campaign',campaignFields(),'add-campaign-form','Confirm');break;case 'editCampaign':editCampaign(p).catch(e=>toast(e.message));break;case 'deleteCampaigns':showDeleteCampaigns();break;default:accountOrLibraryAction(a,p).catch(e=>toast(e.message));}}
 async function loadAccess(){
+ shownReport=null;state.staged=[];
  const [user,rules]=await Promise.all([api('/api/session'),api('/api/keywords')]);
  session=user;state.terms=rules;
  accounts=isAdmin()?await api('/api/accounts'):[];
@@ -431,8 +469,8 @@ function confirmRemove(kind,id,label){modal('Remove '+kind,note('Remove “'+lab
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(b){onAction(b.dataset.action,b.dataset.param||'');return;}const n=e.target.closest('[data-route]');if(n){go(n.dataset.route);return;}const g=e.target.closest('[data-group]');if(g){const groupId=g.dataset.group;
 if(state.openGroups.has(groupId)) state.openGroups.delete(groupId);
 else state.openGroups.add(groupId);
-render();}if(e.target.matches('.modal-overlay'))closeModal();});
-document.addEventListener('change',e=>{if(e.target.id==='filter-campaign')state.campaign=e.target.value;else if(e.target.id==='filter-platform')state.platform=e.target.value;else if(e.target.id==='filter-period')state.period=e.target.value;else return;render();});
+render();}if(e.target.matches('.modal-overlay'))onAction('closeModal');});
+document.addEventListener('change',e=>{if(e.target.id==='filter-campaign')state.campaign=e.target.value;else if(e.target.id==='filter-platform')state.platform=e.target.value;else if(e.target.id==='filter-period')state.period=e.target.value;else return;shownReport=null;render();});
 document.addEventListener('keydown',e=>{const m=document.querySelector('.modal-box');if(!m)return;if(e.key==='Escape')closeModal();if(e.key==='Tab'){const f=[...m.querySelectorAll('button:not([disabled]),input,select')];if(e.shiftKey&&document.activeElement===f[0]){e.preventDefault();f.at(-1).focus();}else if(!e.shiftKey&&document.activeElement===f.at(-1)){e.preventDefault();f[0].focus();}}});
 document.addEventListener('input',e=>{
  const input=e.target;
@@ -440,7 +478,17 @@ document.addEventListener('input',e=>{
    input.form.elements.confirmPassword.setCustomValidity('');
  }
 });
-document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;const formId=f.getAttribute('id');const d=Object.fromEntries(new FormData(f));try{if(formId==='save-snapshot-form'){const button=f.querySelector('[type=submit]');
+document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target;const formId=f.getAttribute('id');const d=Object.fromEntries(new FormData(f));try{if(formId==='report-form'){
+ const submit=f.querySelector('[type=submit]');if(submit.disabled)return;
+ const sections=new FormData(f).getAll('sections');
+ if(!sections.length){toast('Choose at least one report section.');return;}
+ submit.disabled=true;
+ try{
+   const report=await api('/api/reports',{method:'POST',body:JSON.stringify({title:d.title,sections,campaign:state.campaign,platform:state.platform==='All platforms'?'':state.platform,window:state.period})});
+   if(f.isConnected){shownReport=report;render();toast('Report saved.');}
+ }catch(error){f.querySelector('[role=status]').textContent=error.message;}finally{submit.disabled=false;}
+ return;
+}if(formId==='save-snapshot-form'){const button=f.querySelector('[type=submit]');
   if(button.disabled)return;
   const message=f.querySelector('[role=status]');
   button.disabled=true;
@@ -533,7 +581,18 @@ async function refreshData(){const version=++dataRequest;try{const params=new UR
  const sources=state.route==='settings'&&tabName()==='Data sources';
  if(sources)params.set('integration','1');
  const activityPage=state.route==='settings'&&tabName()==='Processing activity'&&canManage();
- const [data,campaigns,imports,activity]=await Promise.all([api('/api/data?'+params),api('/api/campaigns'),api('/api/imports'),activityPage?api('/api/activity'):null]);if(version!==dataRequest)return;
+ const [data,campaigns,imports,activity,reportInfo,staged]=await Promise.all([api('/api/data?'+params),api('/api/campaigns'),api('/api/imports'),activityPage?api('/api/activity'):null,state.route==='reports'&&canManage()?api('/api/reports'):null,state.route==='settings'&&tabName()==='Import history'&&canManage()?api('/api/imports/staged'):null]);if(version!==dataRequest)return;
+ if(reportInfo){
+   const f=document.getElementById('report-form');
+   document.getElementById('report-sections').innerHTML=reportInfo.sections.map(s=>'<label class="checkline"><input type="checkbox" checked name="sections" value="'+escapeHTML(s)+'">'+escapeHTML(s)+'</label>').join('');
+   f.querySelector('[type=submit]').disabled=!data.records.length;
+   f.querySelector('[role=status]').textContent=data.records.length?'':'No saved records match these filters.';
+   fillTable('reports.history',reportInfo.history.length?reportInfo.history.map(r=>[escapeHTML(r.title),displayTimestamp(r.created_at),button('Open','openReport','tiny',r.id)]):[['No saved reports yet.','—','—']]);
+ }
+ if(staged){
+   state.staged=staged;
+   fillTable('imports.staged',staged.length?staged.map(r=>[escapeHTML(r.file),escapeHTML(r.campaign),escapeHTML([...r.platforms,...r.types].join(', ')),r.accepted+' / '+r.rows,button('Review','reviewStaged','tiny',r.id)+' '+button('Discard','discardStaged','tiny',r.id)]):[['No pending CSV previews.','—','—','—','—']]);
+ }
  const select=document.getElementById('filter-campaign');select.innerHTML='<option value="">All campaigns</option>'+campaigns.map(c=>`<option value="${c.id}" ${c.id===state.campaign?'selected':''}>${escapeHTML(c.name)}</option>`).join('');
  const identityCard=document.getElementById('campaign-identity');
  if(identityCard)identityCard.innerHTML=campaignIdentity(campaigns.filter(c=>!state.campaign||c.id===state.campaign));

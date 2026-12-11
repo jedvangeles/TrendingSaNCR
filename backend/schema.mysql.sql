@@ -24,3 +24,10 @@ CREATE TABLE IF NOT EXISTS collection_requests (source VARCHAR(128) PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS collected_snapshots (snapshot_id VARCHAR(128) PRIMARY KEY, period VARCHAR(8) NOT NULL, starts_at VARCHAR(32), ends_at VARCHAR(32), completed_at VARCHAR(32) NOT NULL);
 
 CREATE TABLE IF NOT EXISTS disconnected_sources (source VARCHAR(128) PRIMARY KEY, campaign_id VARCHAR(64) NOT NULL);
+
+CREATE TABLE IF NOT EXISTS dashboard_reports (
+  id VARCHAR(64) PRIMARY KEY,
+  created_at VARCHAR(32) NOT NULL,
+  title VARCHAR(180) NOT NULL,
+  payload LONGTEXT NOT NULL
+);
