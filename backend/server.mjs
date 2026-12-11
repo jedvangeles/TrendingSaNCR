@@ -135,6 +135,15 @@ const store=await refreshStore(db,enqueue,downloadCsv,directory);
 const accounts=await accountStore(db), keywords=await keywordStore(db);
 const signals=await signalStore(db),activity=await activityStore(db,enqueue);
 const reports=await reportStore(db,keywords,signals,filterDate);
+const operatorEmails=new Set((process.env.DASHBOARD_OPERATOR_EMAILS||'').split(',').map(email=>email.trim().toLowerCase()).filter(Boolean));
+const operatorRoutes=new Set(['/api/brightdata/rerun','/api/brightdata/recover','/api/brightdata/clear-data','/api/campaigns/delete']);
+function canOperate(req,account){
+  if(account?.role==='Administrator')return true;
+  if(account?.role!=='Analyst')return false;
+  const local=!process.env.RAILWAY_ENVIRONMENT_ID && !process.env.RAILWAY_PROJECT_ID &&
+    ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  return local || operatorEmails.has(account.email.toLowerCase());
+}
 const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
  const u=new URL(req.url,'http://localhost'),pathName=u.pathname,method=req.method;
  if(pathName.startsWith('/api/')){
@@ -145,7 +154,7 @@ const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
    if(pathName==='/api/login'&&method==='POST')return json(res,200,await accounts.login(req,res,await body(req,4096)));
    if(pathName==='/api/logout'&&method==='POST'){accounts.logout(req,res);return json(res,200,{ok:true});}
    const account=await accounts.current(req);
-   if(pathName==='/api/session'&&method==='GET')return json(res,200,account||{role:'Guest'});
+   if(pathName==='/api/session'&&method==='GET')return json(res,200,{...(account||{role:'Guest'}),canOperate:canOperate(req,account)});
    const accountPath=/^\/api\/accounts(?:\/([a-z0-9-]+))?$/.exec(pathName);
    const rulePath=/^\/api\/keywords(?:\/([a-z0-9-]+))?$/.exec(pathName);
    const requireRole=(user)=>{
@@ -153,6 +162,8 @@ const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
      if((method!=='GET'||pathName.startsWith('/api/brightdata/'))&&!['Administrator','Analyst'].includes(user?.role))throw Object.assign(Error('Sign in as an administrator or analyst.'),{httpStatus:user?403:401});
    };
    requireRole(account);
+   if(method==='POST'&&operatorRoutes.has(pathName)&&!canOperate(req,account))
+     return json(res,403,{error:'This action requires an administrator or a designated analyst.'});
    res.locals.account=account;
    if(pathName==='/api/reports'||pathName.startsWith('/api/reports/')){
      if(!['Administrator','Analyst'].includes(account?.role))return json(res,403,{error:'Sign in to access team reports.'});
@@ -237,14 +248,12 @@ const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
      res.locals.finishActivity=await activity.start(res.locals.account,names[operation],selection.name+' > '+platform+' > '+type);
    if(u.pathname.endsWith('/clear-data')){
      if(req.method!=='POST')return json(res,405,{error:'Use POST.'});
-     if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress))return json(res,403,{error:'Clear data from the local dashboard.'});
      const decision=await body(req);
      if(decision.confirmed!==true)return json(res,400,{error:'Confirm the collection before clearing it.'});
      return json(res,200,await store.clearCollection(id));
    }
    if(u.pathname.endsWith('/recover')){
      if(req.method!=='POST')return json(res,405,{error:'Use POST.'});
-     if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress))return json(res,403,{error:'Recover a submission from the local dashboard.'});
      return json(res,200,await store.recover(id,await body(req)));
    }
    const run=await store.state(id);
@@ -254,8 +263,6 @@ const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
    }
    if(u.pathname.endsWith('/rerun') || u.pathname.endsWith('/continue')){
      if(req.method!=='POST')return json(res,405,{error:'Use POST.'});
-     if(u.pathname.endsWith('/rerun') && !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress))
-       return json(res,403,{error:'Start paid reruns from the local dashboard.'});
      return json(res,200,await store.refresh(id,platform,u.pathname.endsWith('/rerun')?'start':'continue',u.searchParams.get('window')??'all'));
    }
    if(req.method!=='POST')return json(res,405,{error:'Use POST to preview.'});
@@ -310,7 +317,6 @@ const app=express();app.disable('x-powered-by');app.use(async(req,res)=>{try{
  }
  if(u.pathname==='/api/campaigns/delete'){
    if(req.method!=='POST')return json(res,405,{error:'Use POST.'});
-   if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress))return json(res,403,{error:'Delete campaigns from the local dashboard.'});
    const {ids,confirmed}=await body(req);
    if(confirmed!==true || !Array.isArray(ids) || !ids.length || !ids.every(id=>typeof id==='string' && /^[a-f0-9]{64}$/.test(id)))return json(res,400,{error:'Select and confirm the campaigns to delete.'});
    const selected=[...new Set(ids)];

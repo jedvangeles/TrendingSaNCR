@@ -98,7 +98,7 @@ function campaignIdentity(campaigns){
 }
 function renderCampaigns(){switch(tabName()){
 case 'Posts & videos':return grid(chart('Campaign Performance Timeline','campaign.content_series'),panel('Content Counters',state.platform==='All platforms'?'Combined available totals > platform coverage retained':'Available public fields for '+state.platform,metricRows(engagementFields(),'compact-values')))+placeholderTable('Posts, Videos & Reels','Newest publication first > Manila time',['Platform','Title / caption','Published at','Content type','Likes / reactions','Comments','Shares','Views / plays','Source URL'],'campaign.content');
-default:return grid(panel('Campaign Identity','Facebook page details','<div id="campaign-identity">'+campaignIdentity([])+'</div>'),panel('Profile Statistics','Totals from available account profiles for the selected campaign and platforms.',metricRows(profileFields(),'profile-values')))+panel('Campaign Accounts','Social accounts linked to each campaign',table(['Campaign name','Platforms','Profile URL','Collection status',...(isAdmin()?['Edit']:[])],'campaign.accounts',[], 'Campaign Accounts'),canManage()?button('Add campaign','addCampaign')+' '+button('Delete campaigns','deleteCampaigns'):'');}}
+default:return grid(panel('Campaign Identity','Facebook page details','<div id="campaign-identity">'+campaignIdentity([])+'</div>'),panel('Profile Statistics','Totals from available account profiles for the selected campaign and platforms.',metricRows(profileFields(),'profile-values')))+panel('Campaign Accounts','Social accounts linked to each campaign',table(['Campaign name','Platforms','Profile URL','Collection status',...(isAdmin()?['Edit']:[])],'campaign.accounts',[], 'Campaign Accounts'),canManage()?button('Add campaign','addCampaign')+ (session.canOperate?' '+button('Delete campaigns','deleteCampaigns'):''):'');}}
 function renderAudience(){return kpis([['Known interactions','known_interactions','Available likes / reactions + comments + shares + saves','activity'],['Collected comments','collected_comment_count','Dated comment records','users'],['Commenter identities','commenter_identity_count','Distinct within each campaign and platform','users']])+grid(audienceActivityPanel(),panel('Interaction Composition','Platform counters',metricRows(engagementFields().map(([name,key,description])=>[name,key,['quotes','bookmarks'].includes(key)?description:undefined]),'compact-values')))+grid(panel('Observed Comment Behavior','Based on collected public comments',metricRows([['Returning commenter identities','audience.returning_commenters'],['Comments per content item','audience.comments_per_content'],['Comment activity dates','audience.comment_dates']],'compact-values')+note('Identities are scoped to a platform. Cross-platform totals do not represent unique people.')),panel('Data Coverage','Public observations available to this analysis',metricRows([['Content with interaction counters','audience.counter_coverage'],['Content with views / plays','audience.view_coverage'],['Comments linked to a collected post','audience.parent_match_count']],'compact-values')+note('Reach, impressions, audience demographics and follower growth require additional supported inputs.')))+placeholderTable('Latest Posts & Uploads','Newest publication first > Manila time',['Campaign','Platform','Title / caption','Counters collected at','Post published at','Known interactions','Views / plays','Source URL'],'audience.interactions')
  +placeholderTable('Latest Comments & Interactions','Newest comment first > Manila time',['Campaign','Platform','Comment text','Author / handle','Comment date','Comment likes','Parent content URL','Review status'],'audience.comments');}
 function renderMonitoring(){
@@ -262,6 +262,7 @@ async function showRequest() {
     'saved-snapshot-form','Review collected data',true);
   const form=document.getElementById('saved-snapshot-form');
   const {campaign,platform,type,pullWindow,check,latest,attach,clearRun,snapshotId,clearData,clearNo,clearYes}=form.elements;
+  latest.hidden=clearData.hidden=!session.canOperate;
   const prompt=form.querySelector('[data-clear-prompt]');
   const recovery=form.querySelector('[data-recovery]');
   const submit=form.querySelector('button[type="submit"]');
@@ -341,6 +342,7 @@ async function showRequest() {
         let result=await api('/api/brightdata/'+route+'?'+query,{method:'POST',body:decision?JSON.stringify(decision):undefined});
         if(!form.isConnected)return;
         if(result.status==='unconfirmed'){
+          if(!session.canOperate){output.textContent='An administrator or designated analyst can recover this submission.';return;}
           recovery.hidden=false;
           const matches=result.matches || [];
           snapshotId.replaceChildren(new Option('Select a matching run',''),...matches.map(row=>new Option(
