@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {catalogDateFormat,collectionWindow,scraperDate,windowMode,withinWindow} from './collection-window.mjs';
 import {fromTarget,discoveryFor} from './campaigns.mjs';
-import {normalize,merge,csv} from './importer.mjs';
+import {normalize,merge,csv,repairImportedRecord} from './importer.mjs';
 
 const campaign=createHash('sha256').update('clevercatch').digest('hex');
 const base='https://api.brightdata.com/datasets/v3';
@@ -336,6 +336,29 @@ export async function refreshStore(db,enqueue,downloadCsv,directory){
       }
     }
   }
+  async function repairImports(){
+    await db.exec('CREATE TABLE IF NOT EXISTS import_upgrades (name VARCHAR(80) PRIMARY KEY)');
+    const name='video-caption-comment-identities-v1';
+    if((await db.all('SELECT name FROM import_upgrades WHERE name=?',[name])).length)return;
+    await tx(async()=>{
+      const affected=new Map();
+      const mapped=await db.all('SELECT campaign_id,source,payload FROM record_sources');
+      const legacy=await db.all('SELECT campaign_id,payload FROM records r WHERE NOT EXISTS (SELECT 1 FROM record_sources s WHERE s.campaign_id=r.campaign_id AND s.record_key=r.record_key)');
+      for(const row of [...legacy,...mapped]){
+        const old=JSON.parse(row.payload),next=repairImportedRecord(old);
+        if(next===old)continue;
+        const campaign=row.campaign_id,source=row.source||'@legacy';
+        if(old.key!==next.key){
+          await db.exec('DELETE FROM record_sources WHERE campaign_id=? AND record_key=? AND source=?',[campaign,old.key,source]);
+        }
+        await track(campaign,next,source);
+        if(!affected.has(campaign))affected.set(campaign,new Set());
+        affected.get(campaign).add(old.key).add(next.key);
+      }
+      for(const [campaign,keys] of affected)await rebuildRecords(campaign,keys);
+      await db.exec('INSERT INTO import_upgrades VALUES(?)',[name]);
+    });
+  }
   function clearCollection(source){
     const campaign=directory.owners.get(source).id;
     if(busy.has(source))throw Error('This collection is updating. Try again after it finishes.');
@@ -431,5 +454,5 @@ export async function refreshStore(db,enqueue,downloadCsv,directory){
       if(busy.has(source)||run.pending_id||run.phase==='submitting')throw Error('Finish the pending collection for this account before changing its connection.');
     }
   }
-  return {checkEditable,state,savedWindow,ownerOfFile,applyImport,track,keepFacebookIdentity,refresh,recover,saveSnapshot,clearCollection,generation,deleteCampaigns};
+  return {repairImports,checkEditable,state,savedWindow,ownerOfFile,applyImport,track,keepFacebookIdentity,refresh,recover,saveSnapshot,clearCollection,generation,deleteCampaigns};
 }
